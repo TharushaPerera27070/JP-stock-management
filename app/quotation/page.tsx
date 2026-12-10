@@ -12,7 +12,7 @@ import Link from "next/link";
 import { ArrowLeft, Loader2, Save, X } from "lucide-react";
 import React from "react";
 import { useSettingsStore } from "@/lib/settingsStore";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   getCustomersFromFirestore,
   upsertCustomerToFirestore,
@@ -65,6 +65,7 @@ function QuotationEditor({
   propIsViewOnly?: boolean;
   onBack?: () => void;
 }) {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const editId = propEditId || searchParams.get("id");
 
@@ -122,14 +123,6 @@ function QuotationEditor({
     return Math.min(100, Math.max(0, parsed));
   };
 
-  const applyCustomerDiscountToItems = (discountValue: unknown) => {
-    const normalized = normalizeDiscount(discountValue);
-    setEnableDiscounts(normalized > 0);
-    setItems((prevItems) =>
-      prevItems.map((item) => ({ ...item, discount: normalized })),
-    );
-  };
-
   useEffect(() => {
     if (editId) {
       loadExistingDocument(editId);
@@ -171,7 +164,6 @@ function QuotationEditor({
         matchedCustomer.contactNumber || matchedCustomer.phone || "",
       );
       setClientAddress(matchedCustomer.address || "");
-      applyCustomerDiscountToItems(matchedCustomer.discount || 0);
     }
   }, [clientName, customers]);
 
@@ -179,7 +171,6 @@ function QuotationEditor({
     setClientName(customer.name);
     setClientContactNumber(customer.contactNumber || customer.phone || "");
     setClientAddress(customer.address || "");
-    applyCustomerDiscountToItems(customer.discount || 0);
   };
 
   const loadExistingDocument = async (id: string) => {
@@ -206,11 +197,11 @@ function QuotationEditor({
         setEnableDiscounts(doc.enableDiscounts || false);
         if (doc.items && doc.items.length > 0) {
           const legacyDiscount = normalizeDiscount(doc.customerDiscount || 0);
-          const hasItemDiscount = doc.items.some(
-            (item: LineItem) => normalizeDiscount(item.discount) > 0,
+          const hasStoredItemDiscount = doc.items.some(
+            (item: LineItem) => item.discount != null,
           );
 
-          if (!hasItemDiscount && legacyDiscount > 0) {
+          if (!hasStoredItemDiscount && legacyDiscount > 0) {
             setItems(
               doc.items.map((item: LineItem) => ({
                 ...item,
@@ -401,9 +392,6 @@ function QuotationEditor({
   };
 
   const saveCurrentQuotation = async () => {
-    const customerDiscountFromItems =
-      items.find((item) => normalizeDiscount(item.discount) > 0)?.discount || 0;
-
     const docData = {
       title,
       quotationNo,
@@ -439,7 +427,6 @@ function QuotationEditor({
           contactNumber: clientContactNumber.trim(),
           phone: clientContactNumber.trim(),
           address: clientAddress.trim(),
-          discount: normalizeDiscount(customerDiscountFromItems),
           totalOrders: 0,
         });
       }
@@ -454,8 +441,14 @@ function QuotationEditor({
     setIsSaving(true);
     setSaveMessage("");
     const saved = await saveCurrentQuotation();
-    setSaveMessage(saved ? "Saved" : "Save failed");
     setIsSaving(false);
+    if (!saved) {
+      setSaveMessage("Save failed");
+      return;
+    }
+
+    if (onBack) onBack();
+    else router.replace("/?documents=quotations");
   };
 
   const handleExportPDF = async () => {

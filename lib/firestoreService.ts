@@ -405,6 +405,7 @@ export async function upsertCustomerToFirestore(data: any): Promise<string> {
   const payload = serialize({
     ...normalized,
     id,
+    discount: data?.discount === undefined && id ? undefined : normalized.discount,
     totalOrders: normalized.totalOrders ?? match?.totalOrders ?? 0,
     createdAt: data?.createdAt ?? match?.createdAt ?? tsNow(),
     lastUpdated: tsNow(),

@@ -14,7 +14,7 @@ import {
 import Link from "next/link";
 import { ArrowLeft, Loader2, Save, X } from "lucide-react";
 import { useSettingsStore } from "@/lib/settingsStore";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Customer } from "../types";
 import CustomerSearchPicker from "@/app/components/CustomerSearchPicker";
 import { FormPageSkeleton } from "@/app/components/LoadingSkeleton";
@@ -68,6 +68,7 @@ function InvoiceEditor({
   propIsViewOnly?: boolean;
   onBack?: () => void;
 }) {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const editId = propEditId || searchParams.get("id");
   const fromQuotationId = propFromQuotationId || searchParams.get("fromQuotationId");
@@ -124,14 +125,6 @@ function InvoiceEditor({
     const parsed = Number(value);
     if (Number.isNaN(parsed)) return 0;
     return Math.min(100, Math.max(0, parsed));
-  };
-
-  const applyCustomerDiscountToItems = (discountValue: unknown) => {
-    const normalized = normalizeDiscount(discountValue);
-    setEnableDiscounts(normalized > 0);
-    setItems((prevItems) =>
-      prevItems.map((item) => ({ ...item, discount: normalized })),
-    );
   };
 
   const handleInvoiceTypeChange = (type: "normal" | "cash") => {
@@ -197,7 +190,6 @@ function InvoiceEditor({
         matchedCustomer.contactNumber || matchedCustomer.phone || "",
       );
       setClientAddress(matchedCustomer.address || "");
-      applyCustomerDiscountToItems(matchedCustomer.discount || 0);
     }
   }, [clientName, customers]);
 
@@ -205,7 +197,6 @@ function InvoiceEditor({
     setClientName(customer.name);
     setClientContactNumber(customer.contactNumber || customer.phone || "");
     setClientAddress(customer.address || "");
-    applyCustomerDiscountToItems(customer.discount || 0);
   };
 
   const loadExistingDocument = async (id: string) => {
@@ -234,11 +225,11 @@ function InvoiceEditor({
         setInvoiceType(doc.invoiceType || "normal");
         if (doc.items && doc.items.length > 0) {
           const legacyDiscount = normalizeDiscount(doc.customerDiscount || 0);
-          const hasItemDiscount = doc.items.some(
-            (item: LineItem) => normalizeDiscount(item.discount) > 0,
+          const hasStoredItemDiscount = doc.items.some(
+            (item: LineItem) => item.discount != null,
           );
 
-          if (!hasItemDiscount && legacyDiscount > 0) {
+          if (!hasStoredItemDiscount && legacyDiscount > 0) {
             setItems(
               doc.items.map((item: LineItem) => ({
                 ...item,
@@ -284,11 +275,11 @@ function InvoiceEditor({
         setInvoiceType("normal");
         if (doc.items && doc.items.length > 0) {
           const legacyDiscount = normalizeDiscount(doc.customerDiscount || 0);
-          const hasItemDiscount = doc.items.some(
-            (item: LineItem) => normalizeDiscount(item.discount) > 0,
+          const hasStoredItemDiscount = doc.items.some(
+            (item: LineItem) => item.discount != null,
           );
 
-          if (!hasItemDiscount && legacyDiscount > 0) {
+          if (!hasStoredItemDiscount && legacyDiscount > 0) {
             setItems(
               doc.items.map((item: LineItem) => ({
                 ...item,
@@ -360,9 +351,6 @@ function InvoiceEditor({
   };
 
   const saveCurrentInvoice = async () => {
-    const customerDiscountFromItems =
-      items.find((item) => normalizeDiscount(item.discount) > 0)?.discount || 0;
-
     const docData = {
       title,
       invoiceNo,
@@ -398,7 +386,6 @@ function InvoiceEditor({
           contactNumber: clientContactNumber.trim(),
           phone: clientContactNumber.trim(),
           address: clientAddress.trim(),
-          discount: normalizeDiscount(customerDiscountFromItems),
           totalOrders: 0,
         });
       }
@@ -413,8 +400,14 @@ function InvoiceEditor({
     setIsSaving(true);
     setSaveMessage("");
     const saved = await saveCurrentInvoice();
-    setSaveMessage(saved ? "Saved" : "Save failed");
     setIsSaving(false);
+    if (!saved) {
+      setSaveMessage("Save failed");
+      return;
+    }
+
+    if (onBack) onBack();
+    else router.replace("/?documents=invoices");
   };
 
   const handleExportPDF = async () => {

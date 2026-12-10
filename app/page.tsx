@@ -110,6 +110,14 @@ export default function InventoryDashboard() {
 
   // Guard: only fetch once Zustand has rehydrated AND a user is logged in
   useEffect(() => {
+    const section = new URLSearchParams(window.location.search).get("documents");
+    if (section === "invoices" || section === "quotations") {
+      setActiveSubTab(section);
+      setActiveTab("documents");
+    }
+  }, []);
+
+  useEffect(() => {
     if (!hasHydrated || !user) return;
 
     const fetchStoredData = async () => {
@@ -658,12 +666,18 @@ export default function InventoryDashboard() {
               fromQuotationId={convertQuotationId}
               onBack={() => {
                 setConvertQuotationId(undefined);
+                setActiveSubTab("invoices");
                 setActiveTab("documents");
               }}
             />
           )}
           {activeTab === "create-quotation" && (
-            <QuotationPage onBack={() => setActiveTab("documents")} />
+            <QuotationPage
+              onBack={() => {
+                setActiveSubTab("quotations");
+                setActiveTab("documents");
+              }}
+            />
           )}
           {activeTab === "create-receipt" && (
             <ReceiptPage
@@ -679,6 +693,7 @@ export default function InventoryDashboard() {
               editId={editDocId}
               isViewOnly={isViewOnly}
               onBack={() => {
+                setActiveSubTab("invoices");
                 setActiveTab("documents");
                 setEditDocId(undefined);
                 setIsViewOnly(false);
@@ -690,6 +705,7 @@ export default function InventoryDashboard() {
               editId={editDocId}
               isViewOnly={isViewOnly}
               onBack={() => {
+                setActiveSubTab("quotations");
                 setActiveTab("documents");
                 setEditDocId(undefined);
                 setIsViewOnly(false);
