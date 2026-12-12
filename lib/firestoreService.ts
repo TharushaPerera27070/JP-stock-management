@@ -443,6 +443,23 @@ export async function deleteCustomerFromFirestore(id: string): Promise<void> {
 
 const SETTINGS_DOC = doc(db, "settings", "app");
 
+export type PanelDesign = { group: "roofing" | "wall-ceiling"; name: string };
+
+const panelDesigns = collection(SETTINGS_DOC, "panelDesigns");
+
+export async function getPanelDesignsFromFirestore(): Promise<PanelDesign[]> {
+  const snapshot = await getDocs(panelDesigns);
+  return snapshot.docs.map((entry) => {
+    const { group, name } = entry.data();
+    return { group, name };
+  });
+}
+
+export async function savePanelDesignToFirestore(design: PanelDesign): Promise<void> {
+  const id = `${design.group}-${encodeURIComponent(design.name.toLowerCase())}`;
+  await setDoc(doc(panelDesigns, id), design);
+}
+
 export async function saveCompanyToFirestore(data: any): Promise<void> {
   await setDoc(SETTINGS_DOC, serialize({ company: data, lastUpdated: tsNow() }), { merge: true });
 }

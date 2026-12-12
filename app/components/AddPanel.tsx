@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Papa from "papaparse";
 import {
   Save,
@@ -15,6 +15,11 @@ import {
 import { useDialog } from "./Dialog";
 import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
 import { storage } from "@/lib/firebase";
+import {
+  getPanelDesignsFromFirestore,
+  savePanelDesignToFirestore,
+  type PanelDesign,
+} from "@/lib/firestoreService";
 
 export interface PanelData {
   panelId: string;
@@ -102,6 +107,13 @@ export default function AddPanel({
   initialData,
 }: AddPanelProps) {
   const { confirm, toast } = useDialog();
+  const designDialog = useRef<HTMLDialogElement>(null);
+  const designDropdown = useRef<HTMLDetailsElement>(null);
+  const designTrigger = useRef<HTMLElement>(null);
+  const [customDesigns, setCustomDesigns] = useState<PanelDesign[]>([]);
+  const [designName, setDesignName] = useState("");
+  const [designError, setDesignError] = useState("");
+  const [isSavingDesign, setIsSavingDesign] = useState(false);
   const [selectedImageFile, setSelectedImageFile] = useState<File | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [formData, setFormData] = useState<PanelData>(
@@ -130,6 +142,19 @@ export default function AddPanel({
     failed: number;
   } | null>(null);
 
+  useEffect(() => {
+    let active = true;
+    getPanelDesignsFromFirestore()
+      .then((designs) => {
+        if (active) setCustomDesigns((current) => [...designs, ...current]);
+      })
+      .catch((error) => {
+        console.error("Failed to load panel designs:", error);
+        if (active) toast({ message: "Could not load saved designs.", type: "error" });
+      });
+    return () => { active = false; };
+  }, [toast]);
+
   // Auto-calculate size string from width and height (both in inches)
   useEffect(() => {
     const w = Number(formData.width) || 0;
@@ -145,13 +170,9 @@ export default function AddPanel({
     }
   }, [formData.width, formData.height]);
 
-  // Recalculate total effective area whenever effectiveArea or quantity changes
-  useEffect(() => {
-    const ea = Number(formData.effectiveArea) || 0;
-    const qty = Number(formData.quantity) || 0;
-    const total = parseFloat((ea * qty).toFixed(4));
-    setFormData((prev) => ({ ...prev, totalEffectiveArea: total }));
-  }, [formData.effectiveArea, formData.quantity]);
+  const totalEffectiveArea = Number(
+    ((formData.effectiveArea ?? 0) * (formData.quantity ?? 0)).toFixed(4),
+  );
 
   const uploadPanelImage = async (panelId: string) => {
     if (!selectedImageFile) {
@@ -180,6 +201,7 @@ export default function AddPanel({
       const imageUrl = await uploadPanelImage(formData.panelId);
       await onSave({
         ...formData,
+        totalEffectiveArea,
         color: formData.color.trim(),
         imageUrl,
         importDetails: formData.importDetails?.trim(),
@@ -206,7 +228,18 @@ export default function AddPanel({
 
   const handleNumberField = (field: keyof PanelData, value: string) => {
     const parsed = value === "" ? undefined : parseFloat(value);
-    setFormData((prev) => ({ ...prev, [field]: parsed }));
+    setFormData((prev) => {
+      const next = { ...prev, [field]: parsed };
+      if (field === "width" || field === "height") {
+        const width = next.width ?? 0;
+        const height = next.height ?? 0;
+        next.effectiveArea =
+          width > 0 && height > 0
+            ? Number(((width * height) / 144).toFixed(2))
+            : undefined;
+      }
+      return next;
+    });
   };
 
   const handleBulkUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -312,12 +345,77 @@ export default function AddPanel({
     });
   };
 
-  const availableDesigns =
-    formData.panelType === "Roofing" ? roofingDesigns : wallCeilingDesigns;
+  const designGroup = formData.panelType === "Roofing" ? "roofing" : "wall-ceiling";
+  const availableDesigns = [...new Set([
+    ...(designGroup === "roofing" ? roofingDesigns : wallCeilingDesigns),
+    ...customDesigns.filter(({ group }) => group === designGroup).map(({ name }) => name),
+    formData.design,
+  ])];
   const hasImportResults = importResults !== null;
+
+  const handleAddDesign = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = designName.trim();
+    if (!name || isSavingDesign) return;
+    if (availableDesigns.some(
+      (design) => design.toLowerCase() === name.toLowerCase(),
+    )) {
+      setDesignError("This design name is already in use.");
+      return;
+    }
+
+    const design: PanelDesign = { group: designGroup, name };
+    setDesignError("");
+    setIsSavingDesign(true);
+    try {
+      await savePanelDesignToFirestore(design);
+      setCustomDesigns((current) => [...current, design]);
+      setFormData((previous) => ({ ...previous, design: name }));
+      designDialog.current?.close();
+    } catch (error) {
+      console.error("Failed to save panel design:", error);
+      setDesignError("Could not save the design. Please try again.");
+    } finally {
+      setIsSavingDesign(false);
+    }
+  };
 
   return (
     <div className="max-w-4xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+      <dialog
+        ref={designDialog}
+        aria-labelledby="panel-design-title"
+        onCancel={(event) => { if (isSavingDesign) event.preventDefault(); }}
+        className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-2xl bg-white p-6 text-gray-900 shadow-xl backdrop:bg-black/40"
+      >
+        <form onSubmit={handleAddDesign} className="space-y-4">
+          <h2 id="panel-design-title" className="text-lg font-semibold">Add Panel Design</h2>
+          <label className="block text-sm font-medium">
+            Design name
+            <input
+              autoFocus
+              required
+              maxLength={100}
+              disabled={isSavingDesign}
+              value={designName}
+              onChange={(event) => {
+                setDesignName(event.target.value);
+                setDesignError("");
+              }}
+              className="mt-1 w-full rounded-xl border border-gray-200 px-3 py-2"
+            />
+          </label>
+          {designError && <p role="alert" className="text-sm text-red-700">{designError}</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" disabled={isSavingDesign} onClick={() => designDialog.current?.close()} className="rounded-xl px-4 py-2 text-sm">
+              Cancel
+            </button>
+            <button type="submit" disabled={isSavingDesign || !designName.trim()} className="rounded-xl bg-[#E8973A] px-4 py-2 text-sm font-semibold text-gray-900 disabled:opacity-50">
+              {isSavingDesign ? "Saving…" : "Add"}
+            </button>
+          </div>
+        </form>
+      </dialog>
       {/* Header Actions */}
       <div className="flex items-center justify-end gap-3">
         {initialData && onDelete && (
@@ -485,19 +583,65 @@ export default function AddPanel({
               <label className="text-sm font-medium text-gray-500">
                 Design
               </label>
-              <select
-                value={formData.design}
-                onChange={(e) =>
-                  setFormData((prev) => ({ ...prev, design: e.target.value }))
-                }
-                className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#E8973A]/50 text-gray-900 transition-all appearance-none"
+              <details
+                ref={designDropdown}
+                className="relative"
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) {
+                    event.currentTarget.open = false;
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && event.currentTarget.open) {
+                    event.preventDefault();
+                    event.currentTarget.open = false;
+                    designTrigger.current?.focus();
+                  }
+                }}
               >
-                {availableDesigns.map((design) => (
-                  <option key={design} value={design}>
-                    {design}
-                  </option>
-                ))}
-              </select>
+                <summary
+                  ref={designTrigger}
+                  aria-label={`Design: ${formData.design || "Select a design"}`}
+                  className="w-full cursor-pointer rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-gray-900"
+                >
+                  {formData.design || "Select a design"}
+                </summary>
+                <div className="absolute z-20 mt-1 w-full rounded-xl border border-gray-200 bg-white shadow-lg">
+                  <ul className="max-h-56 overflow-y-auto p-1">
+                    {availableDesigns.filter(Boolean).map((design) => (
+                      <li key={design}>
+                        <button
+                          type="button"
+                          aria-current={design === formData.design ? "true" : undefined}
+                          className="w-full rounded-lg px-3 py-2 text-left text-sm text-gray-900 hover:bg-gray-100 aria-current:bg-amber-50"
+                          onClick={() => {
+                            setFormData((prev) => ({ ...prev, design }));
+                            if (designDropdown.current) designDropdown.current.open = false;
+                            designTrigger.current?.focus();
+                          }}
+                        >
+                          {design}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="border-t border-gray-200 p-2">
+                    <button
+                      type="button"
+                      className="w-full rounded-lg bg-[#E8973A] px-4 py-2 text-sm font-semibold text-gray-950 hover:bg-[#dc8725]"
+                      onClick={() => {
+                        if (designDropdown.current) designDropdown.current.open = false;
+                        designTrigger.current?.focus();
+                        setDesignName("");
+                        setDesignError("");
+                        designDialog.current?.showModal();
+                      }}
+                    >
+                      + Add
+                    </button>
+                  </div>
+                </div>
+              </details>
             </div>
 
             <div className="space-y-2">
@@ -629,9 +773,9 @@ export default function AddPanel({
               </label>
               <input
                 type="number"
-                placeholder="0.0000"
+                placeholder="0.00"
                 min="0"
-                step="0.0001"
+                step="0.01"
                 value={formData.effectiveArea ?? ""}
                 onChange={(e) =>
                   handleNumberField("effectiveArea", e.target.value)
@@ -639,7 +783,7 @@ export default function AddPanel({
                 className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#E8973A]/50 text-gray-900 transition-all"
               />
               <p className="text-xs text-gray-400">
-                Enter the effective coverage area per panel unit
+                Auto-filled from width × height ÷ 144
               </p>
             </div>
 
@@ -697,7 +841,7 @@ export default function AddPanel({
                 Total Effective Area (ft²)
               </label>
               <div className="w-full px-4 py-2.5 bg-[#E8973A]/5 border border-[#E8973A]/20 rounded-xl text-gray-900 font-semibold text-lg">
-                {(formData.totalEffectiveArea ?? 0).toLocaleString(undefined, {
+                {totalEffectiveArea.toLocaleString(undefined, {
                   minimumFractionDigits: 2,
                   maximumFractionDigits: 4,
                 })}{" "}
@@ -705,7 +849,7 @@ export default function AddPanel({
               </div>
               <p className="text-xs text-gray-400">
                 Effective Area × Quantity ={" "}
-                {(Number(formData.effectiveArea) || 0).toFixed(4)} ×{" "}
+                {(Number(formData.effectiveArea) || 0).toFixed(2)} ×{" "}
                 {formData.quantity || 0}
               </p>
             </div>
